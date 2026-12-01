@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends, status, Request, UploadFile, File
-from seguridad import acceso_estudiante, id_ficha_propia, identidad, solo_padron, solo_personal
+from seguridad import acceso_estudiante, filtrar_programa, id_ficha_propia, identidad, programa_obligado, solo_padron, solo_personal
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, text, bindparam
@@ -292,12 +292,14 @@ def _condicion_en_periodo(est, periodo_id: int, codigo_periodo: str, periodos_es
 
 @router.get("/estudiantes/", dependencies=[Depends(solo_padron)])
 async def obtener_estudiantes(programa_id: Optional[int] = None, periodo_id: Optional[int] = None,
-                              db: AsyncSession = Depends(get_db)):
+                              db: AsyncSession = Depends(get_db), i=Depends(identidad)):
     """Padrón. Con ``periodo_id`` solo devuelve a los alumnos habilitados para matricularse en ese
     periodo (históricos, cachimbos de ese año y los ya matriculados en él) e indica su condición."""
     import traceback
     from sqlalchemy import text
     try:
+        # Secretaria de programa / coordinador: solo su carrera, pida lo que pida.
+        programa_id = filtrar_programa(i, programa_id)
         query = select(Estudiante).order_by(Estudiante.apellidos)
         if programa_id is not None:
             query = query.where(Estudiante.programa_id == programa_id)
@@ -1161,8 +1163,12 @@ async def crear_tramite(data: SolicitudTramiteCreate, db: AsyncSession = Depends
     return db_tramite
 
 @router.get("/tramites/", response_model=List[SolicitudTramiteResponse], dependencies=[Depends(solo_personal)])
-async def obtener_tramites(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(SolicitudTramite).order_by(SolicitudTramite.fecha_solicitud.desc()))
+async def obtener_tramites(db: AsyncSession = Depends(get_db), i=Depends(identidad)):
+    q = select(SolicitudTramite).order_by(SolicitudTramite.fecha_solicitud.desc())
+    prog = programa_obligado(i)
+    if prog is not None:
+        q = q.where(SolicitudTramite.estudiante_id.in_(select(Estudiante.id).where(Estudiante.programa_id == prog)))
+    result = await db.execute(q)
     return result.scalars().all()
 
 @router.put("/tramites/{tramite_id}/estado", response_model=SolicitudTramiteResponse)
@@ -1204,12 +1210,16 @@ async def registrar_convalidacion(data: ResolucionConvalidacionCreate, db: Async
     return result.scalar_one()
 
 @router.get("/convalidaciones/", response_model=List[ResolucionConvalidacionResponse], dependencies=[Depends(solo_personal)])
-async def listar_convalidaciones(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(
+async def listar_convalidaciones(db: AsyncSession = Depends(get_db), i=Depends(identidad)):
+    q = (
         select(ResolucionConvalidacion)
         .options(selectinload(ResolucionConvalidacion.detalles))
         .order_by(ResolucionConvalidacion.fecha_emision.desc(), ResolucionConvalidacion.id.desc())
     )
+    prog = programa_obligado(i)
+    if prog is not None:
+        q = q.where(ResolucionConvalidacion.estudiante_id.in_(select(Estudiante.id).where(Estudiante.programa_id == prog)))
+    result = await db.execute(q)
     return result.scalars().all()
 
 @router.get("/convalidaciones/estudiante/{estudiante_id}", response_model=List[ResolucionConvalidacionResponse], dependencies=[Depends(acceso_estudiante)])
@@ -1228,8 +1238,12 @@ async def registrar_beneficio(data: BeneficioEstudianteCreate, db: AsyncSession 
     return db_beneficio
 
 @router.get("/beneficios/", response_model=List[BeneficioEstudianteResponse], dependencies=[Depends(solo_personal)])
-async def listar_beneficios(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(BeneficioEstudiante).order_by(BeneficioEstudiante.id.desc()))
+async def listar_beneficios(db: AsyncSession = Depends(get_db), i=Depends(identidad)):
+    q = select(BeneficioEstudiante).order_by(BeneficioEstudiante.id.desc())
+    prog = programa_obligado(i)
+    if prog is not None:
+        q = q.where(BeneficioEstudiante.estudiante_id.in_(select(Estudiante.id).where(Estudiante.programa_id == prog)))
+    result = await db.execute(q)
     return result.scalars().all()
 
 @router.put("/beneficios/{beneficio_id}/desactivar", response_model=BeneficioEstudianteResponse)
